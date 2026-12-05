@@ -1,0 +1,9 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "github-discord-webhook-bridge",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": { "bindings": [{ "name": "DELIVERIES", "class_name": "Delivery" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Delivery"] }],
+  "observability": { "enabled": false }
+}
