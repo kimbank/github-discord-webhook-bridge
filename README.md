@@ -22,6 +22,8 @@ Prerequisites: Node.js 24+, a Cloudflare account with Workers and Durable Object
 
 ## Behavior
 
+See the [Discord event inventory and card design](docs/discord-events.md) for the full native/unsupported event list and the proposed privatization embed. The sample embed is not deployed.
+
 - Only POST is accepted. Missing configuration fails closed, and missing/invalid signatures return 401. The signature covers the exact incoming bytes.
 - Signed `ping` returns 200 `pong` without posting. Unknown events and `repository` actions other than `privatized` return 200 `Ignored`. Malformed JSON or missing required headers return 400. A valid `privatized` needs `repository.full_name`.
 - The following event types are forwarded as received to `/github`: `commit_comment`, `create`, `delete`, `fork`, `issue_comment`, `issues`, `member`, `public`, `pull_request`, `pull_request_review`, `pull_request_review_comment`, `push`, `release`, `watch`, `check_run`, `check_suite`, `discussion`, `discussion_comment`. Both `X-GitHub-Event` and `X-GitHub-Delivery` are forwarded; no signature or secret is sent to Discord. Discord controls supported actions and rendering.
