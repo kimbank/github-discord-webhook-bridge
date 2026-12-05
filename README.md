@@ -30,7 +30,7 @@ Prerequisites: Node.js 24+, a Cloudflare account with Workers and Durable Object
 
 ## Development and sources
 
-`npm test` runs isolated Node tests with an in-memory Durable Object/storage and a mocked Discord HTTP boundary; it does not test live Cloudflare, GitHub, or Discord. `npm run build` is a Wrangler dry run and does not deploy.
+`npm test` runs Node unit tests with mocked storage, plus an integration test using the local Workers runtime and Durable Object storage with a mocked Discord HTTP boundary. It does not test live Cloudflare, GitHub, or Discord. `npm run build` is a Wrangler dry run and does not deploy.
 
 Design informed by [krabiworld/gohook](https://github.com/krabiworld/gohook), MIT licensed, Copyright (c) 2026 Krabi. This project is independently implemented and does not copy its source code. See [Discord's webhook documentation](https://docs.discord.com/developers/resources/webhook), [GitHub signature validation](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries), [GitHub failed delivery handling](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries), and [Cloudflare Durable Objects](https://developers.cloudflare.com/durable-objects/).
 

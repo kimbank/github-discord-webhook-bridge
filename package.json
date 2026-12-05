@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "typecheck": "tsc --noEmit",
@@ -11,6 +13,8 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261203.1",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261201.0-beta",
     "typescript": "^5.9.3",
     "wrangler": "^4.171.0"
   }
