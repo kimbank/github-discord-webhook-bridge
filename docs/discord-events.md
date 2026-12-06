@@ -1,6 +1,6 @@
 # Which GitHub events become Discord cards?
 
-**Decision proposal, not deployed behavior.** Leave Discord in charge of its existing GitHub cards. Add a bridge-authored rich embed only for a named event **and action** with a useful, safe summary. Start with `repository/privatized`; do not invent a native-looking card for every unknown payload. The current bridge sends a plain-text privatization notice.
+The bridge enables every event in the inventory by default. The first group goes to Discord's GitHub renderer unchanged; the second gets a bridge-authored card. Set `DISABLED_EVENTS` to opt out of either kind, by event name or `event/action`. This controls notifications, **not** GitHub App subscriptions.
 
 ## What a native card looks like
 
@@ -22,35 +22,35 @@ Snapshot: 2026-12-05. Take the **event names** on GitHub's webhook reference pag
 | Checks | `check_run`, `check_suite` |
 | Repository activity | `fork`, `member`, `public`, `watch` |
 
-### Not on Discord's list — proposed policy, not automatic subscriptions
+### Bridge cards — all enabled, including ping
 
-| Topic | Event names | Treatment |
-|---|---|---|
-| Repository lifecycle | `repository`, `repository_import` | Render **only** `repository/privatized` initially. Consider `archived`, `unarchived`, `renamed` separately. Leave `repository/publicized` alone when `public` already covers it. |
-| Related or control signals | `ping`, `star`, `meta` | Signed `ping`: answer `pong`, no card. `watch/started` already covers a star being added; do not duplicate it with `star/created`. Do not publish hook configuration details. |
-| Automation and deployments | `workflow_run`, `workflow_job`, `workflow_dispatch`, `status`, `merge_group`, `page_build`, `deployment`, `deployment_status`, `deployment_review`, `deployment_protection_rule` | Optional later: a terminal deployment outcome or failed workflow, with a run link. Choose either that workflow notification or the related native check notification; the two have different delivery IDs. Do not post every job transition. |
-| Issues, reviews and wiki | `issue_dependencies`, `issue_relates_to`, `sub_issues`, `label`, `milestone`, `pull_request_review_thread`, `gollum` | Opt in by action. A useful review card, for example, says which PR thread was resolved and links to it; it need not repeat the comment text. |
-| Project planning | `project`, `project_card`, `project_column`, `projects_v2`, `projects_v2_item`, `projects_v2_status_update` | Ignore by default; project contents may be private. |
-| Packages | `package`, `registry_package` | Opt in to published releases only if they add information beyond a native `release` card. |
-| Policies and metadata | `branch_protection_configuration`, `branch_protection_rule`, `repository_ruleset`, `custom_property`, `custom_property_values` | Ignore by default. If explicitly enabled, summarize the kind of policy change, not its full configuration. |
-| Security signals | `code_scanning_alert`, `dependabot_alert`, `repository_advisory`, `repository_vulnerability_alert`, `secret_scanning_alert`, `secret_scanning_alert_location`, `secret_scanning_scan`, `security_advisory`, `security_and_analysis` | No general-channel fallback. Separate restricted destination and explicit opt-in before considering even a count or link; never send secret values, findings, or locations. |
-| Accounts, installation and access | `deploy_key`, `github_app_authorization`, `installation`, `installation_repositories`, `installation_target`, `marketplace_purchase`, `membership`, `org_block`, `organization`, `personal_access_token_request`, `sponsorship`, `team`, `team_add` | Ignore by default. These are administrative, potentially sensitive or outside the App's installation scope. |
-| Caller-defined events | `repository_dispatch` | Ignore unless a specific event type and safe schema have been agreed. Never echo `client_payload`. |
+| Topic | Event names |
+|---|---|
+| Repository lifecycle | `repository`, `repository_import` |
+| Related or control signals | `ping`, `star`, `meta` |
+| Automation and deployments | `workflow_run`, `workflow_job`, `workflow_dispatch`, `status`, `merge_group`, `page_build`, `deployment`, `deployment_status`, `deployment_review`, `deployment_protection_rule` |
+| Issues, reviews and wiki | `issue_dependencies`, `issue_relates_to`, `sub_issues`, `label`, `milestone`, `pull_request_review_thread`, `gollum` |
+| Project planning | `project`, `project_card`, `project_column`, `projects_v2`, `projects_v2_item`, `projects_v2_status_update` |
+| Packages | `package`, `registry_package` |
+| Policies and metadata | `branch_protection_configuration`, `branch_protection_rule`, `repository_ruleset`, `custom_property`, `custom_property_values` |
+| Security signals | `code_scanning_alert`, `dependabot_alert`, `repository_advisory`, `repository_vulnerability_alert`, `secret_scanning_alert`, `secret_scanning_alert_location`, `secret_scanning_scan`, `security_advisory`, `security_and_analysis` |
+| Accounts, installation and access | `deploy_key`, `github_app_authorization`, `installation`, `installation_repositories`, `installation_target`, `marketplace_purchase`, `membership`, `org_block`, `organization`, `personal_access_token_request`, `sponsorship`, `team`, `team_add` |
+| Caller-defined events | `repository_dispatch` |
 
-## Proposed first card: repository made private
+## Card contents and filtering
 
 Use the **regular** Discord webhook, **without** `/github`. Send one embed with `allowed_mentions: { parse: [] }`. Discord accepts embeds, author rows, title links and color values on this endpoint; the bridge supplies the meaning and layout.[1][3]
 
 | Card element | Value and reason |
 |---|---|
-| Webhook identity | Keep the configured bridge name and avatar. Do not impersonate GitHub or the actor. |
-| Author row | `sender.login`; link to the corresponding GitHub profile, or omit the row if absent. A GitHub avatar can be added when its origin is validated. |
+| Webhook identity | Per-message display name `GitHub` and a fixed GitHub Mark, with `Webhook bridge · <event>` in the footer. This does not modify the channel webhook or register an official GitHub application. |
+| Author row | A separate GitHub Mark beside a valid `sender.login`, linked to the corresponding GitHub profile. Omit the row if the actor is missing or invalid. Never load an image from an event-supplied URL. |
 | Title | `[repo] Repository made private`, linked to the repository on GitHub. This mirrors the short native title; it does **not** fabricate a branch or a commit. |
 | Detail | `Visibility changed to **private**.` State the result; do not assert a previous visibility the payload does not establish. |
 | Accent | Start with blue-violet `#7188E0`, sampled from Discord's published example. It is a design choice, not an official color token.[4] |
-| Privacy and failure | Use only a validated owner/repo and actor, build canonical HTTPS GitHub links, omit untrusted optional fields, and bound text. Never paste raw payloads. The repo name is still disclosed: use a restricted channel or a redacted title with no link for broader audiences. Keep existing signature, deduplication and failure handling. |
+| Privacy | For ordinary bridge cards, show the event label and a recognized action when present, with optional repository and actor. No arbitrary actions, hook URLs, keys, alert details, or dispatch payloads are copied. The event occurrence, repo and actor may still be sensitive: restrict channel access. Native payloads are not redacted. |
 
-Acceptance for an implementation: input `repository/privatized` produces one card, native events still use `/github` unchanged, unknown actions produce no card, and an identical successful delivery ID does not generate a second message. Include missing actor, unsafe link/text, and size-limit cases in tests. A new renderer is a deliberate opt-in; this inventory alone is not a reason to broaden GitHub App permissions.
+To reduce overlap without losing all activity, mute `star/created` while keeping native `watch`, `repository/publicized` while keeping native `public`, or `workflow_job` while keeping `check_suite`. These are examples, **not defaults**. Unknown event names stay silent; unknown actions of a known custom event still produce an event-only summary. Identical successful delivery IDs are deduplicated; related events with different IDs are not.
 
 ## Sources
 

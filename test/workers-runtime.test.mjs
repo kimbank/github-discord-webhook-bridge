@@ -72,8 +72,8 @@ test('Workers runtime sends a privatized notification and deduplicates delivery'
     assert.equal(requests.length, 1);
     const privateMessage = JSON.parse(requests[0].body);
     assert.equal(
-      privateMessage.content,
-      'Repository `example/repo` was made private.',
+      privateMessage.embeds[0].title,
+      '[repo] Repository made private',
     );
     assert.deepEqual(privateMessage.allowed_mentions, { parse: [] });
     const duplicate = await send();

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import worker, { Delivery } from '../src/index.ts';
 
 function harness() {
@@ -42,9 +43,7 @@ function harness() {
           'x-github-event': event,
           'x-github-delivery': id,
           'x-hub-signature-256':
-            signature ??
-            'sha256=' +
-              createHmac('sha256', 'secret').update(body).digest('hex'),
+            signature ?? 'sha256=' + createHmac('sha256', 'secret').update(body).digest('hex'),
         },
         body,
       }),
@@ -62,10 +61,7 @@ function harness() {
 test('rejects bad signatures without forwarding', async () => {
   const h = harness();
   try {
-    assert.equal(
-      (await h.send('push', '{}', 'one', 'sha256=' + '0'.repeat(64))).status,
-      401,
-    );
+    assert.equal((await h.send('push', '{}', 'one', 'sha256=' + '0'.repeat(64))).status, 401);
     assert.equal(h.calls.length, 0);
   } finally {
     h.restore();
@@ -103,7 +99,7 @@ test('forwards every Discord documented event', async () => {
     h.restore();
   }
 });
-test('privatized event sends ordinary message without mentions', async () => {
+test('privatization card has a webhook avatar and an icon beside the actor', async () => {
   const h = harness();
   try {
     assert.equal(
@@ -113,14 +109,28 @@ test('privatized event sends ordinary message without mentions', async () => {
           JSON.stringify({
             action: 'privatized',
             repository: { full_name: 'owner/repo' },
+            sender: { login: 'local-preview', avatar_url: 'https://example.invalid/avatar' },
           }),
         )
       ).status,
       200,
     );
     assert.doesNotMatch(h.calls[0].url, /\/github/);
-    const message = JSON.parse(h.calls[0].body);
-    assert.match(message.content, /owner\/repo/);
+    const message = JSON.parse(new TextDecoder().decode(h.calls[0].body));
+    const [card] = message.embeds;
+    assert.equal(message.username, 'GitHub');
+    assert.equal(
+      message.avatar_url,
+      'https://github.githubassets.com/images/modules/logos_page/GitHub-Mark.png',
+    );
+    assert.deepEqual(card.author, {
+      name: 'local-preview',
+      url: 'https://github.com/local-preview',
+      icon_url: message.avatar_url,
+    });
+    assert.equal(card.title, '[repo] Repository made private');
+    assert.equal(card.url, 'https://github.com/owner/repo');
+    assert.match(card.footer.text, /bridge/i);
     assert.deepEqual(message.allowed_mentions, { parse: [] });
   } finally {
     h.restore();
@@ -129,14 +139,9 @@ test('privatized event sends ordinary message without mentions', async () => {
 test('duplicate and concurrent deliveries send only once', async () => {
   const h = harness();
   try {
-    const results = await Promise.all([
-      h.send('push', '{}'),
-      h.send('push', '{}'),
-    ]);
-    assert.deepEqual(await Promise.all(results.map((r) => r.text())), [
-      'Delivered',
-      'Duplicate',
-    ]);
+    const results = await Promise.all([h.send('push', '{}'), h.send('push', '{}')]);
+    const outcomes = await Promise.all(results.map((r) => r.text()));
+    assert.deepEqual(outcomes.sort(), ['Delivered', 'Duplicate']);
     assert.equal(h.calls.length, 1);
   } finally {
     h.restore();
@@ -159,15 +164,67 @@ test('Discord failures return failure and allow redelivery', async () => {
     h.restore();
   }
 });
-test('ping and unsupported events are ignored after verification', async () => {
+test('preview sink verifies signatures and deduplicates without any Discord destination', async () => {
   const h = harness();
   try {
-    assert.equal(await (await h.send('ping', '{}')).text(), 'pong');
-    assert.equal(
-      await (await h.send('repository', '{"action":"created"}')).text(),
-      'Ignored',
-    );
+    h.env.PREVIEW_SINK = 'true';
+    delete h.env.DISCORD_WEBHOOK_URL;
+    assert.equal((await h.send('push', '{}', 'preview', 'bad')).status, 401);
+    assert.equal(await (await h.send('push', '{}', 'preview')).text(), 'Simulated');
+    assert.equal(await (await h.send('push', '{}', 'preview')).text(), 'Duplicate');
+    h.env.DISCORD_WEBHOOK_URL = 'https://discord.com/api/webhooks/123/token';
+    assert.equal((await h.send('push', '{}', 'misconfigured')).status, 500);
     assert.equal(h.calls.length, 0);
+  } finally {
+    h.restore();
+  }
+});
+test('every documented event is enabled and uses its documented endpoint', async () => {
+  const inventory = readFileSync(new URL('../docs/discord-events.md', import.meta.url), 'utf8');
+  function catalogSection(heading) {
+    const table = inventory.split(heading)[1].split('\n#')[0];
+    return table
+      .split('\n')
+      .filter((line) => line.startsWith('|'))
+      .flatMap((line) => [...line.split('|')[2].matchAll(/`(\w+)`/g)].map((match) => match[1]));
+  }
+  const native = new Set(catalogSection('### Native —'));
+  const cards = catalogSection('### Bridge cards —');
+  assert.equal(native.size, 18);
+  assert.equal(cards.length, 58);
+  const events = [...native, ...cards];
+  assert.equal(new Set(events).size, 76);
+  const h = harness();
+  try {
+    for (const [i, event] of events.entries()) {
+      const body = JSON.stringify({ action: 'created', unexpected: 'DO-NOT-SEND' });
+      const response = await h.send(event, body, `sample-${i}`);
+      assert.equal(await response.text(), event === 'ping' ? 'pong' : 'Delivered', event);
+      assert.equal(h.calls.length, i + 1, event);
+      const outbound = h.calls[i];
+      if (native.has(event)) {
+        assert.match(outbound.url, /\/github\?wait=true$/);
+        assert.equal(new TextDecoder().decode(outbound.body), body);
+      } else {
+        assert.doesNotMatch(outbound.url, /\/github\?/);
+        const encoded = new TextDecoder().decode(outbound.body);
+        const card = JSON.parse(encoded).embeds[0];
+        assert.ok(card.title, event);
+        assert.ok(card.footer.text.includes(event), event);
+        assert.ok(!encoded.includes('DO-NOT-SEND'), event);
+      }
+    }
+    assert.equal(await (await h.send('unrecognized', '{}')).text(), 'Ignored');
+    assert.equal(h.calls.length, 76);
+    for (const event of events) {
+      h.env.DISABLED_EVENTS = event;
+      assert.equal(
+        await (await h.send(event, '{}')).text(),
+        event === 'ping' ? 'pong' : 'Disabled',
+        event,
+      );
+    }
+    assert.equal(h.calls.length, 76);
   } finally {
     h.restore();
   }
@@ -176,11 +233,80 @@ test('rejects malformed JSON and malformed privatized payloads', async () => {
   const h = harness();
   try {
     assert.equal((await h.send('push', '{')).status, 400);
-    assert.equal(
-      (await h.send('repository', '{"action":"privatized"}')).status,
-      400,
-    );
+    assert.equal((await h.send('repository', '{"action":"privatized"}')).status, 400);
     assert.equal(h.calls.length, 0);
+  } finally {
+    h.restore();
+  }
+});
+test('mute and re-enable whole events or individual actions before delivery', async () => {
+  const h = harness();
+  try {
+    h.env.DISABLED_EVENTS = ' workflow_job, push, repository/archived, issues/edited, ping ';
+    const send = async (event, action, id) =>
+      (await h.send(event, JSON.stringify({ action }), id)).text();
+    for (const [event, action] of [
+      ['workflow_job', 'queued'],
+      ['push'],
+      ['repository', 'archived'],
+      ['issues', 'edited'],
+    ]) {
+      assert.equal(await send(event, action), 'Disabled', event);
+    }
+    assert.equal(await send('ping'), 'pong');
+    assert.equal(h.calls.length, 0);
+    assert.equal(await send('repository', 'unarchived', 'kept'), 'Delivered');
+    h.env.DISABLED_EVENTS = '';
+    assert.equal(await send('push', undefined, 'delivery-1'), 'Delivered');
+    assert.equal(h.calls.length, 2);
+  } finally {
+    h.restore();
+  }
+});
+test('security and dispatch cards do not forward secrets, arbitrary actions or external links', async () => {
+  const h = harness();
+  try {
+    const payload = {
+      action: 'DO-NOT-SEND',
+      sender: { login: '@everyone', avatar_url: 'https://example.invalid/track' },
+      repository: { full_name: 'owner/..', html_url: 'https://example.invalid/redirect' },
+      client_payload: { text: 'DO-NOT-SEND' },
+      alert: { secret: 'DO-NOT-SEND', location: 'private/file' },
+    };
+    for (const event of ['secret_scanning_alert', 'repository_dispatch']) {
+      await h.send(event, JSON.stringify(payload), event.replaceAll('_', '-'));
+      const text = new TextDecoder().decode(h.calls.at(-1).body);
+      assert.doesNotMatch(text, /DO-NOT-SEND|example\.invalid|private\/file|@everyone/);
+      const [card] = JSON.parse(text).embeds;
+      assert.equal(card.url, undefined);
+      assert.equal(card.author, undefined);
+    }
+  } finally {
+    h.restore();
+  }
+});
+test('workflow and deployment cards distinguish outcomes without copying arbitrary descriptions', async () => {
+  const h = harness();
+  try {
+    for (const [event, payload, expected] of [
+      ['workflow_run', { action: 'completed', workflow_run: { conclusion: 'failure' } }, 'failure'],
+      [
+        'workflow_job',
+        { action: 'in_progress', workflow_job: { status: 'in_progress' } },
+        'in progress',
+      ],
+      [
+        'deployment_status',
+        { deployment_status: { state: 'success', description: 'hidden' } },
+        'success',
+      ],
+      ['status', { state: 'pending', description: 'hidden' }, 'pending'],
+    ]) {
+      await h.send(event, JSON.stringify(payload), event.replaceAll('_', '-'));
+      const body = new TextDecoder().decode(h.calls.at(-1).body);
+      assert.equal(JSON.parse(body).embeds[0].description, `Status: **${expected}**`);
+      assert.ok(!body.includes('hidden'));
+    }
   } finally {
     h.restore();
   }

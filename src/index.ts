@@ -1,34 +1,15 @@
+import { discordCard, isObject, repositoryName } from './discord-card.ts';
+import { cardEvents, isMuted, nativeEvents } from './events.ts';
+
 interface Env {
   GITHUB_WEBHOOK_SECRET: string;
-  DISCORD_WEBHOOK_URL: string;
+  DISCORD_WEBHOOK_URL?: string;
+  PREVIEW_SINK?: string;
+  DISABLED_EVENTS?: string;
   DELIVERIES: DurableObjectNamespace;
 }
 
-interface GitHubPayload {
-  action?: unknown;
-  repository?: { full_name?: unknown };
-}
-
-const SUPPORTED_GITHUB_EVENTS = new Set([
-  'check_run',
-  'check_suite',
-  'commit_comment',
-  'create',
-  'delete',
-  'discussion',
-  'discussion_comment',
-  'fork',
-  'issue_comment',
-  'issues',
-  'member',
-  'public',
-  'pull_request',
-  'pull_request_review',
-  'pull_request_review_comment',
-  'push',
-  'release',
-  'watch',
-]);
+type GitHubPayload = Record<string, unknown>;
 
 const DELIVERY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const DISCORD_TIMEOUT_MS = 8_000;
@@ -64,16 +45,10 @@ function parsePayload(body: ArrayBuffer): GitHubPayload | null {
   try {
     const json = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(body);
     const payload: unknown = JSON.parse(json);
-    if (!payload || typeof payload !== 'object') return null;
-    return payload as GitHubPayload;
+    return isObject(payload) ? payload : null;
   } catch {
     return null;
   }
-}
-
-function isValidRepositoryName(payload: GitHubPayload): boolean {
-  const name = payload.repository?.full_name;
-  return typeof name === 'string' && name.length <= 200;
 }
 
 function discordWebhookUrl(value: string): URL | null {
@@ -94,24 +69,12 @@ function discordWebhookUrl(value: string): URL | null {
   }
 }
 
-function privatizedMessage(body: ArrayBuffer): string {
-  // The Worker already validated this payload before calling the Durable Object.
-  const payload = JSON.parse(new TextDecoder().decode(body));
-  const name: string = payload.repository.full_name
-    .replace(/[\\`*_~|>\[\]()]/g, '\\$&')
-    .replace(/[\r\n]/g, ' ');
-
-  return JSON.stringify({
-    content: `Repository \`${name.replace(/`/g, '')}\` was made private.`,
-    allowed_mentions: { parse: [] },
-  });
-}
-
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method !== 'POST') return respond(405, 'Method not allowed');
-    if (!env.GITHUB_WEBHOOK_SECRET || !env.DISCORD_WEBHOOK_URL) {
-      return respond(500, 'Missing configuration');
+    const isPreview = env.PREVIEW_SINK === 'true';
+    if (!env.GITHUB_WEBHOOK_SECRET || isPreview === Boolean(env.DISCORD_WEBHOOK_URL)) {
+      return respond(500, 'Invalid delivery configuration');
     }
 
     const signature = request.headers.get('x-hub-signature-256') || '';
@@ -128,15 +91,18 @@ export default {
     if (!event || !deliveryId || !DELIVERY_ID_PATTERN.test(deliveryId)) {
       return respond(400, 'Missing or invalid event or delivery');
     }
-    if (event === 'ping') return respond(200, 'pong');
-
     const payload = parsePayload(body);
     if (!payload) return respond(400, 'Invalid JSON');
-
-    if (event === 'repository' && payload.action === 'privatized') {
-      if (!isValidRepositoryName(payload)) return respond(400, 'Invalid repository');
-    } else if (!SUPPORTED_GITHUB_EVENTS.has(event)) {
-      return respond(200, 'Ignored');
+    if (!nativeEvents.has(event) && !cardEvents.has(event)) return respond(200, 'Ignored');
+    if (isMuted(env.DISABLED_EVENTS, event, payload.action)) {
+      return respond(200, event === 'ping' ? 'pong' : 'Disabled');
+    }
+    if (
+      event === 'repository' &&
+      payload.action === 'privatized' &&
+      !repositoryName(payload.repository)
+    ) {
+      return respond(400, 'Invalid repository');
     }
 
     const objectId = env.DELIVERIES.idFromName(deliveryId);
@@ -146,7 +112,11 @@ export default {
       'x-github-delivery': deliveryId,
       'content-type': 'application/json',
     });
-    return delivery.fetch(new Request('https://internal/', { method: 'POST', headers, body }));
+    const outbound = nativeEvents.has(event) ? body : JSON.stringify(discordCard(event, payload));
+    const result = await delivery.fetch(
+      new Request('https://internal/', { method: 'POST', headers, body: outbound }),
+    );
+    return event === 'ping' && result.ok ? respond(200, 'pong') : result;
   },
 };
 
@@ -179,16 +149,19 @@ export class Delivery {
   private async deliver(request: Request): Promise<Response> {
     if (await this.state.storage.get('sent')) return respond(200, 'Duplicate');
 
+    // Exercise real deduplication in Preview without giving it a Discord credential.
+    if (this.env.PREVIEW_SINK === 'true') {
+      await this.rememberDelivery();
+      return respond(200, 'Simulated');
+    }
+
     const event = request.headers.get('x-github-event')!;
     const body = await request.arrayBuffer();
-    const url = discordWebhookUrl(this.env.DISCORD_WEBHOOK_URL);
+    const url = discordWebhookUrl(this.env.DISCORD_WEBHOOK_URL ?? '');
     if (!url) return respond(500, 'Invalid Discord URL');
 
     const headers = new Headers({ 'content-type': 'application/json' });
-    let content: BodyInit = body;
-    if (event === 'repository') {
-      content = privatizedMessage(body);
-    } else {
+    if (nativeEvents.has(event)) {
       url.pathname += '/github';
       headers.set('x-github-event', event);
       headers.set('x-github-delivery', request.headers.get('x-github-delivery')!);
@@ -199,7 +172,7 @@ export class Delivery {
       const response = await fetch(url.toString(), {
         method: 'POST',
         headers,
-        body: content,
+        body,
         redirect: 'error',
         signal: AbortSignal.timeout(DISCORD_TIMEOUT_MS),
       });
@@ -207,12 +180,16 @@ export class Delivery {
         return respond(502, `Discord rejected delivery (${response.status})`);
       }
 
-      await this.state.storage.setAlarm(Date.now() + DELIVERY_RETENTION_MS);
-      await this.state.storage.put('sent', true);
+      await this.rememberDelivery();
       return respond(200, 'Delivered');
     } catch {
       return respond(502, 'Discord delivery failed');
     }
+  }
+
+  private async rememberDelivery(): Promise<void> {
+    await this.state.storage.setAlarm(Date.now() + DELIVERY_RETENTION_MS);
+    await this.state.storage.put('sent', true);
   }
 
   async alarm(): Promise<void> {
