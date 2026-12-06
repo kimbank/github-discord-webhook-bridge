@@ -73,7 +73,8 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method !== 'POST') return respond(405, 'Method not allowed');
     const isPreview = env.PREVIEW_SINK === 'true';
-    if (!env.GITHUB_WEBHOOK_SECRET || isPreview === Boolean(env.DISCORD_WEBHOOK_URL)) {
+    const validDestination = isPreview ? !env.DISCORD_WEBHOOK_URL : Boolean(env.DISCORD_WEBHOOK_URL);
+    if (!env.GITHUB_WEBHOOK_SECRET || !validDestination) {
       return respond(500, 'Invalid delivery configuration');
     }
 
