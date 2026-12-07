@@ -1,6 +1,6 @@
 # GitHub Discord webhook bridge
 
-A TypeScript Cloudflare Worker for GitHub webhooks. After verifying the GitHub signature, it forwards Discord-native events unchanged and renders the other documented events as GitHub-style cards. All cataloged events start enabled. No GitHub API token is needed.
+A TypeScript Cloudflare Worker for GitHub webhooks. After verifying the GitHub signature, it forwards Discord-native events unchanged and renders the other documented events as GitHub-style cards. Only global `security_advisory/published` notifications are muted by default. No GitHub API token is needed.
 
 ## Security and privacy
 
@@ -28,7 +28,7 @@ Use `main` for production (`npm run verify` then `npx wrangler deploy`). For the
 
 See the [Discord event inventory](docs/discord-events.md) for the 18 native and 58 bridge-rendered event types. The bridge only receives events GitHub actually delivers; it does not change the App's permissions or subscriptions.
 
-**Mute noisy notifications:** edit `vars.DISABLED_EVENTS` in `wrangler.jsonc`, then redeploy. The default empty string means all on. For example, `workflow_job,star/created,ping` mutes every workflow job, only the `created` action for stars, and ping cards. Remove an entry and redeploy to turn it back on. Names and actions are exact, case-sensitive matches, not wildcards. The same filter works for native events, e.g. `issues/edited` or `push`. No Discord-side commands are needed.
+**Mute noisy notifications:** edit `vars.DISABLED_EVENTS` in `wrangler.jsonc`, then redeploy. The shipped filter `security_advisory/published` skips global publication notices, not `dependabot_alert` or `repository_advisory`. Append comma-separated entries such as `workflow_job` or `star/created` to mute more. Remove an entry to turn it back on; an empty string enables all events. Match names and actions exactly. Preview has its own `previews.vars.DISABLED_EVENTS` setting.
 
 - Only POST is accepted. Missing configuration fails closed, and missing/invalid signatures return 401. The signature covers the exact incoming bytes.
 - A signed `ping` sends a card by default and returns 200 `pong` on success. Muting `ping` preserves `pong` without contacting Discord. Other muted events return 200 `Disabled`; unknown event types return 200 `Ignored`. Malformed JSON or missing required event/delivery headers return 400. `repository/privatized` needs a valid `repository.full_name`.

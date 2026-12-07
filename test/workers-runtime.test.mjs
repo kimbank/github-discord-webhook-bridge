@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
@@ -26,6 +26,7 @@ test('Workers runtime sends a privatized notification and deduplicates delivery'
         DELIVERIES: { className: 'Delivery', useSQLite: true },
       },
       bindings: {
+        DISABLED_EVENTS: config.vars.DISABLED_EVENTS,
         GITHUB_WEBHOOK_SECRET: 'test-secret',
         DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/123/test-token',
       },
@@ -100,6 +101,22 @@ test('Workers runtime sends a privatized notification and deduplicates delivery'
     const redirected = await send(rawPush, 'push', 'runtime-redirect-1');
     assert.equal(redirected.status, 502);
     assert.equal(requests.length, beforeRedirect + 1);
+
+    discordStatus = 200;
+    const beforeAdvisories = requests.length;
+    const published = await send('{"action":"published"}', 'security_advisory', 'global-published');
+    assert.equal(published.status, 200);
+    assert.equal(await published.text(), 'Disabled');
+    assert.equal(requests.length, beforeAdvisories);
+    for (const [event, action] of [
+      ['security_advisory', 'updated'],
+      ['repository_advisory', 'published'],
+      ['dependabot_alert', 'created'],
+    ]) {
+      const response = await send(JSON.stringify({ action }), event, randomUUID());
+      assert.equal(await response.text(), 'Delivered', `${event}/${action}`);
+    }
+    assert.equal(requests.length, beforeAdvisories + 3);
   } finally {
     await worker.dispose();
   }

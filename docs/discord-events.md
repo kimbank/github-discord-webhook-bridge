@@ -1,6 +1,6 @@
 # Which GitHub events become Discord cards?
 
-The bridge enables every event in the inventory by default. The first group goes to Discord's GitHub renderer unchanged; the second gets a bridge-authored card. Set `DISABLED_EVENTS` to opt out of either kind, by event name or `event/action`. This controls notifications, **not** GitHub App subscriptions.
+The first group goes to Discord's GitHub renderer unchanged; the second gets a bridge-authored card. The shipped `DISABLED_EVENTS` filter mutes only `security_advisory/published`. Other actions and repository-specific alerts remain eligible. This controls notifications, **not** GitHub App subscriptions.
 
 ## What a native card looks like
 
@@ -22,7 +22,7 @@ Snapshot: 2026-12-05. Take the **event names** on GitHub's webhook reference pag
 | Checks | `check_run`, `check_suite` |
 | Repository activity | `fork`, `member`, `public`, `watch` |
 
-### Bridge cards — all enabled, including ping
+### Bridge cards — supported events
 
 | Topic | Event names |
 |---|---|

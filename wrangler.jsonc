@@ -4,11 +4,11 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["fetch_redirect_error"],
-  "vars": { "DISABLED_EVENTS": "" },
+  "vars": { "DISABLED_EVENTS": "security_advisory/published" },
   "durable_objects": { "bindings": [{ "name": "DELIVERIES", "class_name": "Delivery" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Delivery"] }],
   "previews": {
-    "vars": { "PREVIEW_SINK": "true", "DISABLED_EVENTS": "" },
+    "vars": { "PREVIEW_SINK": "true", "DISABLED_EVENTS": "security_advisory/published" },
     "durable_objects": { "bindings": [{ "name": "DELIVERIES", "class_name": "Delivery" }] }
   },
   "observability": { "enabled": false }
